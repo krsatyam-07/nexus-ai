@@ -1,0 +1,157 @@
+name: Build and Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write   # Required for OIDC
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+
+  # ── 1. Test ──────────────────────────────────────────────────────────
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install uv && uv sync --dev
+        working-directory: backend
+      - run: uv run pytest tests/ -v
+        working-directory: backend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci && npm run test
+        working-directory: frontend
+
+  # ── 2. Build & Push to ECR ───────────────────────────────────────────
+  build-push:
+    name: Build + Push to ECR
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: tag
+        run: echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build + push NexusAI-ECR-BackendAPI
+        run: |
+          IMAGE=${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-BackendAPI:${{ steps.tag.outputs.tag }}
+          docker build -t $IMAGE ./backend
+          docker push $IMAGE
+          docker tag $IMAGE ${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-BackendAPI:latest
+          docker push ${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-BackendAPI:latest
+
+      - name: Build + push NexusAI-ECR-Frontend
+        run: |
+          IMAGE=${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-Frontend:${{ steps.tag.outputs.tag }}
+          docker build -t $IMAGE ./frontend
+          docker push $IMAGE
+          docker tag $IMAGE ${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-Frontend:latest
+          docker push ${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-Frontend:latest
+
+      - name: Build + push NexusAI-ECR-Worker
+        run: |
+          IMAGE=${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-Worker:${{ steps.tag.outputs.tag }}
+          docker build -t $IMAGE ./workers
+          docker push $IMAGE
+
+      - name: Build + push NexusAI-ECR-MCPServer
+        run: |
+          IMAGE=${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-MCPServer:${{ steps.tag.outputs.tag }}
+          docker build -t $IMAGE ./mcp-server
+          docker push $IMAGE
+
+      - name: Scan NexusAI-ECR-BackendAPI with Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ secrets.ECR_REGISTRY }}/NexusAI-ECR-BackendAPI:${{ steps.tag.outputs.tag }}
+          format: table
+          exit-code: 1
+          severity: CRITICAL
+
+  # ── 3a. Deploy to EC2 (Phase 2) ──────────────────────────────────────
+  deploy-ec2:
+    name: Deploy to NexusAI-EC2-AppServer
+    needs: build-push
+    runs-on: ubuntu-latest
+    if: vars.DEPLOY_TARGET == 'ec2'
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ec2-user
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            cd ~/nexus-ai
+            git pull origin main
+            aws ecr get-login-password --region us-east-1 | \
+              docker login --username AWS --password-stdin ${{ secrets.ECR_REGISTRY }}
+            IMAGE_TAG=${{ needs.build-push.outputs.image_tag }} docker compose pull
+            IMAGE_TAG=${{ needs.build-push.outputs.image_tag }} docker compose up -d
+            docker compose exec -T backend alembic upgrade head
+
+      - name: Smoke test
+        run: |
+          sleep 15
+          curl --fail http://${{ secrets.EC2_HOST }}/health
+
+  # ── 3b. Deploy to k3s (Phase 4) ─────────────────────────────────────
+  deploy-k3s:
+    name: Deploy to k3s — nexusai namespace
+    needs: build-push
+    runs-on: ubuntu-latest
+    if: vars.DEPLOY_TARGET == 'k3s'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Write kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBECONFIG }}" > ~/.kube/config
+
+      - name: Helm upgrade — nexusai-platform
+        run: |
+          helm upgrade --install nexusai-platform ./infrastructure/kubernetes/helm/nexus-ai \
+            --namespace nexusai \
+            --create-namespace \
+            --set image.registry=${{ secrets.ECR_REGISTRY }} \
+            --set image.tag=${{ needs.build-push.outputs.image_tag }} \
+            --wait --timeout 5m
+
+      - name: Run DB migrations
+        run: |
+          kubectl -n nexusai exec deployment/nexusai-backend-api -- alembic upgrade head
+
+      - name: Smoke test
+        run: |
+          kubectl -n nexusai rollout status deployment/nexusai-backend-api
+          kubectl -n nexusai rollout status deployment/nexusai-frontend-web

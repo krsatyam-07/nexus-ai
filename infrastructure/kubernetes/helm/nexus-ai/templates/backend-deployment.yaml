@@ -1,0 +1,195 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-backend-api
+  namespace: nexusai
+  labels:
+    app: nexusai-backend-api
+    component: backend
+spec:
+  replicas: {{ .Values.replicaCount.backend }}
+  selector:
+    matchLabels:
+      app: nexusai-backend-api
+  template:
+    metadata:
+      labels:
+        app: nexusai-backend-api
+        component: backend
+    spec:
+      containers:
+        - name: backend-api
+          image: {{ .Values.image.registry }}/NexusAI-ECR-BackendAPI:{{ .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: nexusai-config-app
+            - secretRef:
+                name: nexusai-secret-credentials
+          resources:
+            requests:
+              cpu: {{ .Values.resources.backend.requests.cpu }}
+              memory: {{ .Values.resources.backend.requests.memory }}
+            limits:
+              cpu: {{ .Values.resources.backend.limits.cpu }}
+              memory: {{ .Values.resources.backend.limits.memory }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-backend-api
+  namespace: nexusai
+  labels:
+    app: nexusai-backend-api
+spec:
+  selector:
+    app: nexusai-backend-api
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-frontend-web
+  namespace: nexusai
+  labels:
+    app: nexusai-frontend-web
+    component: frontend
+spec:
+  replicas: {{ .Values.replicaCount.frontend }}
+  selector:
+    matchLabels:
+      app: nexusai-frontend-web
+  template:
+    metadata:
+      labels:
+        app: nexusai-frontend-web
+        component: frontend
+    spec:
+      containers:
+        - name: frontend-web
+          image: {{ .Values.image.registry }}/NexusAI-ECR-Frontend:{{ .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 3000
+          resources:
+            requests:
+              cpu: {{ .Values.resources.frontend.requests.cpu }}
+              memory: {{ .Values.resources.frontend.requests.memory }}
+            limits:
+              cpu: {{ .Values.resources.frontend.limits.cpu }}
+              memory: {{ .Values.resources.frontend.limits.memory }}
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-frontend-web
+  namespace: nexusai
+  labels:
+    app: nexusai-frontend-web
+spec:
+  selector:
+    app: nexusai-frontend-web
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-worker-sqs
+  namespace: nexusai
+  labels:
+    app: nexusai-worker-sqs
+    component: worker
+spec:
+  replicas: {{ .Values.replicaCount.worker }}
+  selector:
+    matchLabels:
+      app: nexusai-worker-sqs
+  template:
+    metadata:
+      labels:
+        app: nexusai-worker-sqs
+        component: worker
+    spec:
+      containers:
+        - name: worker-sqs
+          image: {{ .Values.image.registry }}/NexusAI-ECR-Worker:{{ .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: nexusai-config-app
+            - secretRef:
+                name: nexusai-secret-credentials
+          resources:
+            requests:
+              cpu: {{ .Values.resources.worker.requests.cpu }}
+              memory: {{ .Values.resources.worker.requests.memory }}
+            limits:
+              cpu: {{ .Values.resources.worker.limits.cpu }}
+              memory: {{ .Values.resources.worker.limits.memory }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-mcp-server
+  namespace: nexusai
+  labels:
+    app: nexusai-mcp-server
+    component: mcp
+spec:
+  replicas: {{ .Values.replicaCount.mcp }}
+  selector:
+    matchLabels:
+      app: nexusai-mcp-server
+  template:
+    metadata:
+      labels:
+        app: nexusai-mcp-server
+        component: mcp
+    spec:
+      containers:
+        - name: mcp-server
+          image: {{ .Values.image.registry }}/NexusAI-ECR-MCPServer:{{ .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8001
+          envFrom:
+            - configMapRef:
+                name: nexusai-config-app
+            - secretRef:
+                name: nexusai-secret-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-mcp-server
+  namespace: nexusai
+spec:
+  selector:
+    app: nexusai-mcp-server
+  ports:
+    - port: 8001
+      targetPort: 8001

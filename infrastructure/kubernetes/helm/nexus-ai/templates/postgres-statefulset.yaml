@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nexusai-db-postgres
+  namespace: nexusai
+  labels:
+    app: nexusai-db-postgres
+    component: database
+spec:
+  serviceName: nexusai-db-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nexusai-db-postgres
+  template:
+    metadata:
+      labels:
+        app: nexusai-db-postgres
+        component: database
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.postgresql.image }}
+          env:
+            - name: POSTGRES_USER
+              value: nexus
+            - name: POSTGRES_DB
+              value: nexus
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nexusai-secret-credentials
+                  key: db-password
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "nexus"]
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "nexus"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.postgresql.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-db-postgres
+  namespace: nexusai
+  labels:
+    app: nexusai-db-postgres
+spec:
+  selector:
+    app: nexusai-db-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+  clusterIP: None   # headless for StatefulSet DNS resolution

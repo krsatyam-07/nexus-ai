@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexusai-config-app
+  namespace: nexusai
+  labels:
+    component: config
+data:
+  AWS_REGION: {{ .Values.env.AWS_REGION }}
+  APP_ENV: {{ .Values.env.APP_ENV }}
+  LOG_LEVEL: {{ .Values.env.LOG_LEVEL }}
+  DATABASE_URL: postgresql+psycopg://nexus:$(DB_PASSWORD)@nexusai-db-postgres:5432/nexus

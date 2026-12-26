@@ -1,0 +1,5 @@
+{"question": "What authentication mechanism does the architecture use?", "expected_answer": "Amazon Cognito", "expected_sources": ["architecture-document"]}
+{"question": "What database is used for vector search?", "expected_answer": "PostgreSQL with pgvector extension", "expected_sources": ["architecture-document"]}
+{"question": "Which LLM provider is used?", "expected_answer": "Amazon Bedrock with Claude models", "expected_sources": ["architecture-document"]}
+{"question": "How are documents stored before ingestion?", "expected_answer": "Documents are uploaded to Amazon S3", "expected_sources": ["architecture-document"]}
+{"question": "What orchestrates multi-agent workflows?", "expected_answer": "LangGraph manages agent state transitions", "expected_sources": ["architecture-document"]}

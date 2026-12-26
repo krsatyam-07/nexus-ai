@@ -1,0 +1,49 @@
+image:
+  registry: ""   # e.g. 123456789.dkr.ecr.us-east-1.amazonaws.com
+  tag: latest
+  pullPolicy: Always
+
+replicaCount:
+  backend: 2
+  frontend: 2
+  worker: 1
+  mcp: 1
+
+ingress:
+  enabled: true
+  className: nginx
+  host: nexus-ai.yourdomain.com
+  tls: true
+
+resources:
+  backend:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits:   { cpu: "1",    memory: "1Gi"   }
+  frontend:
+    requests: { cpu: "100m", memory: "128Mi" }
+    limits:   { cpu: "500m", memory: "256Mi" }
+  worker:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits:   { cpu: "1",    memory: "1Gi"   }
+
+postgresql:
+  enabled: true
+  image: pgvector/pgvector:pg16
+  storage: 10Gi
+
+env:
+  AWS_REGION: us-east-1
+  APP_ENV: production
+  LOG_LEVEL: INFO
+
+# Kubernetes resource names (for reference)
+# namespace:  nexusai
+# backend:    nexusai-backend-api
+# frontend:   nexusai-frontend-web
+# worker:     nexusai-worker-sqs
+# mcp:        nexusai-mcp-server
+# database:   nexusai-db-postgres
+# configmap:  nexusai-config-app
+# secret:     nexusai-secret-credentials
+# ingress:    nexusai-ingress-nginx
+# tls secret: nexusai-tls-certificate
