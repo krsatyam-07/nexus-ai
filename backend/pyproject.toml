@@ -8,7 +8,7 @@ dependencies = [
     "uvicorn[standard]>=0.30.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
-    "sqlalchemy>=2.0.30",
+    "sqlalchemy[asyncio]",
     "alembic>=1.13.0",
     "psycopg[binary]>=3.1.19",
     "pgvector>=0.3.2",
@@ -17,7 +17,7 @@ dependencies = [
     "langchain-aws>=0.1.0",
     "langgraph>=0.1.0",
     "langfuse>=2.0.0",
-    "mcp>=1.0.0",
+    "mcp<2",
     "PyMuPDF>=1.24.0",
     "python-docx>=1.1.0",
     "python-multipart>=0.0.9",
@@ -61,3 +61,6 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
