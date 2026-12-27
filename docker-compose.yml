@@ -10,6 +10,7 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nexus"]
       interval: 5s
@@ -25,13 +26,19 @@ services:
       - "8000:8000"
     volumes:
       - ./backend:/app
+      - /app/.venv
+      - ~/.aws:/root/.aws:ro
     depends_on:
       db:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-
+    command: uv run --project /app python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+  
   worker:
-    build: ./workers
+    build:
+      context: .
+      dockerfile: workers/Dockerfile
+    volumes:
+      - ~/.aws:/root/.aws:ro
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://nexus:nexus@db:5432/nexus
@@ -42,6 +49,8 @@ services:
 
   mcp:
     build: ./mcp-server
+    stdin_open: true
+    tty: true 
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://nexus:nexus@db:5432/nexus
@@ -61,3 +70,4 @@ services:
 
 volumes:
   pgdata:
+  backend_venv:
