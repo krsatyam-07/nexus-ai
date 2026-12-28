@@ -18,3 +18,8 @@ variable "github_repo" {
   type    = string
   default = "<your-username>/nexus-ai"
 }
+
+variable "sqs_queue_arn" {
+  description = "ARN of the jobs SQS queue the EC2 role may access"
+  type        = string
+}

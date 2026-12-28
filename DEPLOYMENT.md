@@ -39,8 +39,8 @@ aws sts get-caller-identity
 
 # Enable Amazon Bedrock model access (do this in AWS Console)
 # Console → Bedrock → Model Access → Request access to:
-#   - Anthropic Claude 3 Haiku
-#   - Anthropic Claude 3.5 Sonnet
+#   - Anthropic Claude Haiku 4.5
+#   - Anthropic 
 #   - Amazon Titan Embeddings V2
 ```
 
@@ -107,235 +107,117 @@ git push origin main
 
 ---
 
-## Phase 1 — AWS Foundation (Console + CLI)
+## Phase 1 � AWS Foundation (Terraform)
 
-### Step 1.1 — AWS Budgets (Do First)
+All AWS resources are created by Terraform � no manual CLI steps. Modules wrap the
+official `terraform-aws-modules` registry modules and enforce the
+`NexusAI-<env>-<service>-<name>` naming convention + `Application = NexusAI` tag.
 
-```bash
-# Create a $20 budget alert so you don't overspend
-aws budgets create-budget \
-  --account-id $(aws sts get-caller-identity --query Account --output text) \
-  --budget '{
-    "BudgetName": "nexus-ai-budget",
-    "BudgetLimit": {"Amount": "20", "Unit": "USD"},
-    "TimeUnit": "MONTHLY",
-    "BudgetType": "COST"
-  }' \
-  --notifications-with-subscribers '[{
-    "Notification": {
-      "NotificationType": "ACTUAL",
-      "ComparisonOperator": "GREATER_THAN",
-      "Threshold": 80
-    },
-    "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "your@email.com"}]
-  }]'
-```
+### Step 1.1 � One-Time Prereqs (Console/CLI)
 
-### Step 1.2 — S3 Bucket
+Only these cannot be done inside Terraform:
 
 ```bash
 export AWS_REGION=us-east-1
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-export BUCKET_NAME="nexus-ai-${ACCOUNT_ID}"
 
-aws s3api create-bucket \
-  --bucket $BUCKET_NAME \
-  --region $AWS_REGION
-
-# Block all public access
-aws s3api put-public-access-block \
-  --bucket $BUCKET_NAME \
-  --public-access-block-configuration \
-    "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
-
-# Enable versioning
-aws s3api put-bucket-versioning \
-  --bucket $BUCKET_NAME \
+# 1. Terraform state bucket (backend can't create its own bucket)
+aws s3api create-bucket --bucket nexusai-tfstate --region $AWS_REGION
+aws s3api put-bucket-versioning --bucket nexusai-tfstate \
   --versioning-configuration Status=Enabled
 
-echo "Bucket: s3://$BUCKET_NAME"
+# 2. EC2 key pair (import or create; Terraform needs the name to exist)
+aws ec2 create-key-pair --key-name NexusAI-dev-ec2-KeyPair \
+  --query 'KeyMaterial' --output text > ~/.ssh/NexusAI-dev-ec2-KeyPair.pem
+chmod 400 ~/.ssh/NexusAI-dev-ec2-KeyPair.pem
+
+# 3. GitHub OIDC provider (one per account; the iam-role module trusts it)
+aws iam create-open-id-connect-provider \
+  --url https://token.actions.githubusercontent.com \
+  --client-id-list sts.amazonaws.com \
+  --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1
+
+# 4. Bedrock model access � Console only:
+#    Bedrock -> Model access -> enable Claude Haiku 4.5, ,
+#    Titan Embeddings V2
 ```
 
-### Step 1.3 — ECR Repository
+### Step 1.2 � Fill `dev.auto.tfvars`
 
 ```bash
-# Create ECR repos for each service
-for repo in nexus-backend nexus-frontend nexus-worker nexus-mcp; do
-  aws ecr create-repository \
-    --repository-name $repo \
-    --image-scanning-configuration scanOnPush=true \
-    --region $AWS_REGION
-  echo "Created: $repo"
-done
-
-# Save ECR registry URL
-export ECR_REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-echo "ECR Registry: $ECR_REGISTRY"
+cd infrastructure/terraform/environments/dev
 ```
 
-### Step 1.4 — IAM Roles
+Edit `dev.auto.tfvars` � every value Terraform needs:
+
+```hcl
+aws_region     = "us-east-1"
+environment    = "dev"
+account_id     = "<your-account-id>"
+s3_bucket      = "nexusai-documents-<account-id>"   # lowercase, globally unique
+ami_id         = "<al2023-ami-id>"                  # see lookup command below
+key_name       = "NexusAI-dev-ec2-KeyPair"
+admin_cidr     = "<your-public-ip>/32"              # curl -s https://checkip.amazonaws.com
+github_repo    = "<your-username>/nexus-ai"
+alert_email    = "your@email.com"
+budget_limit_usd = 20
+```
 
 ```bash
-# --- EC2 Instance Profile ---
-# Trust policy for EC2
-cat > /tmp/ec2-trust.json << 'EOF'
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": {"Service": "ec2.amazonaws.com"},
-    "Action": "sts:AssumeRole"
-  }]
-}
-EOF
-
-aws iam create-role \
-  --role-name nexus-ai-ec2-role \
-  --assume-role-policy-document file:///tmp/ec2-trust.json
-
-# Permissions policy (least-privilege)
-cat > /tmp/ec2-policy.json << EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-      "Resource": "arn:aws:bedrock:${AWS_REGION}::foundation-model/*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"],
-      "Resource": [
-        "arn:aws:s3:::${BUCKET_NAME}",
-        "arn:aws:s3:::${BUCKET_NAME}/*"
-      ]
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["secretsmanager:GetSecretValue"],
-      "Resource": "arn:aws:secretsmanager:${AWS_REGION}:${ACCOUNT_ID}:secret:nexus-ai/*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
-      "Resource": "arn:aws:sqs:${AWS_REGION}:${ACCOUNT_ID}:nexus-ai-jobs"
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["states:StartExecution", "states:DescribeExecution"],
-      "Resource": "arn:aws:states:${AWS_REGION}:${ACCOUNT_ID}:stateMachine:nexus-ai-*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["ecr:GetAuthorizationToken", "ecr:BatchGetImage",
-                 "ecr:GetDownloadUrlForLayer"],
-      "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
-      "Resource": "*"
-    }
-  ]
-}
-EOF
-
-aws iam put-role-policy \
-  --role-name nexus-ai-ec2-role \
-  --policy-name nexus-ai-ec2-policy \
-  --policy-document file:///tmp/ec2-policy.json
-
-aws iam create-instance-profile \
-  --instance-profile-name nexus-ai-ec2-profile
-
-aws iam add-role-to-instance-profile \
-  --instance-profile-name nexus-ai-ec2-profile \
-  --role-name nexus-ai-ec2-role
-
-echo "IAM instance profile ready: nexus-ai-ec2-profile"
+# Find the latest Amazon Linux 2023 AMI for your region:
+aws ec2 describe-images --owners amazon \
+  --filters "Name=name,Values=al2023-ami-*-x86_64" "Name=state,Values=available" \
+  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text
 ```
 
-### Step 1.5 — Secrets Manager
+### Step 1.3 � Apply
 
 ```bash
-# Generate a random DB password
-DB_PASSWORD=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))")
-
-# Store in Secrets Manager
-aws secretsmanager create-secret \
-  --name nexus-ai/db-password \
-  --secret-string "$DB_PASSWORD" \
-  --region $AWS_REGION
-
-echo "DB password stored in Secrets Manager"
-echo "Reference: nexus-ai/db-password"
+terraform init
+terraform plan     # review: ~30 resources, all NexusAI-dev-* named
+terraform apply
 ```
 
-### Step 1.6 — SQS Queue
+This creates, in dependency order:
+
+| Module | Resources |
+|---|---|
+| vpc | VPC `NexusAI-dev-vpc-Main`, subnets, IGW, route tables |
+| security-group | `NexusAI-dev-sg-App`, `NexusAI-dev-sg-K3s` |
+| s3-bucket | `nexusai-documents-<acct>` (versioned, encrypted, blocked public) |
+| sqs-queue | `NexusAI-dev-sqs-IngestionJobs` |
+| ecr-repository | `nexusai-backend-api`, `nexusai-frontend-web`, `nexusai-worker-sqs`, `nexusai-mcp-server` |
+| secrets-manager | `NexusAI-dev-secrets-DBPassword` (random 32-char) |
+| iam-role | `NexusAI-dev-iam-EC2Role` + policy + `NexusAI-dev-iam-EC2InstanceProfile` + `NexusAI-dev-iam-GitHubActionsRole` |
+| cognito-user-pool | `NexusAI-dev-cognito-UserPool` + `NexusAI-dev-cognito-WebClient` + domain `nexusai-<acct>` |
+| ec2-instance | `NexusAI-dev-ec2-AppServer` (t3.medium, EIP, Docker preinstalled via user_data) |
+| budgets-cloudwatch | `NexusAI-dev-budget-MonthlyCost` ($20 + email at 80%), `NexusAI-dev-sns-InfraAlerts`, `NexusAI-dev-cw-EC2HighCPU` |
+| step-functions | `NexusAI-dev-sfn-DocumentIngestion` |
+
+### Step 1.4 � Collect Outputs for `.env`
 
 ```bash
-aws sqs create-queue \
-  --queue-name nexus-ai-jobs \
-  --attributes '{
-    "VisibilityTimeout": "300",
-    "MessageRetentionPeriod": "86400"
-  }' \
-  --region $AWS_REGION
-
-export SQS_URL=$(aws sqs get-queue-url \
-  --queue-name nexus-ai-jobs \
-  --query QueueUrl --output text)
-
-echo "SQS Queue: $SQS_URL"
+terraform output
 ```
 
-### Step 1.7 — Amazon Cognito
+Every value your `.env` needs is printed:
+
+| Output | `.env` variable |
+|---|---|
+| `sqs_queue_url` | `SQS_QUEUE_URL` |
+| `s3_bucket_name` | `S3_BUCKET` |
+| `cognito_user_pool_id` | `COGNITO_USER_POOL_ID` |
+| `cognito_client_id` | `COGNITO_CLIENT_ID` |
+| `ecr_registry_url` | `ECR_REGISTRY` (GitHub secret) |
+| `ec2_public_ip` | `EC2_HOST` (GitHub secret) |
+| `github_actions_role_arn` | `AWS_ROLE_ARN` (GitHub secret) |
 
 ```bash
-# Create User Pool
-USER_POOL_ID=$(aws cognito-idp create-user-pool \
-  --pool-name nexus-ai-users \
-  --auto-verified-attributes email \
-  --username-attributes email \
-  --policies '{
-    "PasswordPolicy": {
-      "MinimumLength": 8,
-      "RequireUppercase": true,
-      "RequireLowercase": true,
-      "RequireNumbers": true,
-      "RequireSymbols": false
-    }
-  }' \
-  --query UserPool.Id --output text)
-
-echo "User Pool ID: $USER_POOL_ID"
-
-# Create App Client (for React SPA — no client secret, use PKCE)
-CLIENT_ID=$(aws cognito-idp create-user-pool-client \
-  --user-pool-id $USER_POOL_ID \
-  --client-name nexus-ai-web \
-  --no-generate-secret \
-  --allowed-o-auth-flows code \
-  --allowed-o-auth-scopes openid email profile \
-  --allowed-o-auth-flows-user-pool-client \
-  --callback-urls '["http://localhost:3000/callback","https://yourdomain.com/callback"]' \
-  --logout-urls '["http://localhost:3000","https://yourdomain.com"]' \
-  --supported-identity-providers COGNITO \
-  --query UserPoolClient.ClientId --output text)
-
-echo "App Client ID: $CLIENT_ID"
-
-# Create Cognito Domain
-aws cognito-idp create-user-pool-domain \
-  --user-pool-id $USER_POOL_ID \
-  --domain "nexus-ai-${ACCOUNT_ID}"
-
-echo "Cognito Domain: nexus-ai-${ACCOUNT_ID}.auth.${AWS_REGION}.amazoncognito.com"
+# DB password (kept out of outputs � pull from Secrets Manager when needed):
+aws secretsmanager get-secret-value \
+  --secret-id NexusAI-dev-secrets-DBPassword \
+  --query SecretString --output text
 ```
-
----
-
 ## Phase 2 — Local Development (Docker Compose)
 
 ### Step 2.1 — Environment File
@@ -348,7 +230,7 @@ AWS_REGION=us-east-1
 AWS_PROFILE=default
 
 # Bedrock
-BEDROCK_CHAT_MODEL=anthropic.claude-3-haiku-20240307-v1:0
+BEDROCK_CHAT_MODEL=global.anthropic.claude-haiku-4-5-20251001-v1:0
 BEDROCK_EMBEDDING_MODEL=amazon.titan-embed-text-v2:0
 
 # Database
@@ -378,9 +260,19 @@ EOF
 
 ### Step 2.2 — Docker Compose (Local)
 
+The checked-in `docker-compose.yml` already includes everything below — no edits needed.
+Key details worth noting:
+
+- `./postgres/init.sql` is mounted into the db container — it runs `CREATE EXTENSION IF NOT EXISTS vector` on first boot, which enables pgvector automatically.
+- `~/.aws` is mounted read-only into `backend` and `worker` containers so boto3 picks up your local AWS credentials/profile. Remove these mounts on EC2 (IAM instance profile is used instead).
+- The backend `.venv` is protected with a volume mount so the `./backend:/app` bind mount doesn't hide installed dependencies during `--reload` development.
+- The `worker` service builds with `context: .` (repo root) because its Dockerfile copies both `backend/` and `workers/worker.py`.
+- The `mcp` service uses `stdin_open` + `tty` since it communicates over stdio transport.
+
 ```yaml
-# docker-compose.yml
+# docker-compose.yml (reference — matches the checked-in file)
 services:
+
   db:
     image: pgvector/pgvector:pg16
     environment:
@@ -391,9 +283,11 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nexus"]
       interval: 5s
+      timeout: 5s
       retries: 10
 
   backend:
@@ -405,39 +299,51 @@ services:
       - "8000:8000"
     volumes:
       - ./backend:/app
+      - /app/.venv
+      - ~/.aws:/root/.aws:ro
     depends_on:
       db:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uv run --project /app python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
   worker:
-    build: ./workers
+    build:
+      context: .
+      dockerfile: workers/Dockerfile
+    volumes:
+      - ~/.aws:/root/.aws:ro
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://nexus:nexus@db:5432/nexus
     depends_on:
       db:
         condition: service_healthy
+    restart: unless-stopped
 
   mcp:
     build: ./mcp-server
+    stdin_open: true
+    tty: true
     env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://nexus:nexus@db:5432/nexus
     ports:
       - "8001:8001"
+    depends_on:
+      db:
+        condition: service_healthy
 
   frontend:
     build: ./frontend
     ports:
       - "3000:3000"
-    environment:
-      VITE_API_URL: http://localhost:8000
-      VITE_COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID}
-      VITE_COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID}
+    env_file: .env
     depends_on:
       - backend
 
 volumes:
   pgdata:
+  backend_venv:
 ```
 
 ### Step 2.3 — Run Locally
@@ -464,109 +370,43 @@ open http://localhost:3000
 
 ## Phase 3 — EC2 Docker Compose Deployment
 
-### Step 3.1 — Launch EC2 Instance
+### Step 3.1 � EC2 Already Exists (Terraform Created It)
+
+The `ec2_instance` module in Phase 1 already provisioned `NexusAI-dev-ec2-AppServer`:
+
+- Amazon Linux 2023 AMI, t3.medium, 30 GB gp3 encrypted root volume
+- Elastic IP, detailed monitoring
+- `NexusAI-dev-iam-EC2InstanceProfile` attached (Bedrock, S3, SQS, Secrets, ECR, Logs)
+- Docker + Docker Compose **preinstalled via `user_data`**
+- SSH restricted to your `admin_cidr`, HTTP/HTTPS open to the world
 
 ```bash
-# Create Key Pair (save the .pem file)
-aws ec2 create-key-pair \
-  --key-name nexus-ai-key \
-  --query KeyMaterial --output text > ~/.ssh/nexus-ai-key.pem
-chmod 400 ~/.ssh/nexus-ai-key.pem
-
-# Create Security Group
-VPC_ID=$(aws ec2 describe-vpcs \
-  --filters Name=isDefault,Values=true \
-  --query Vpcs[0].VpcId --output text)
-
-SG_ID=$(aws ec2 create-security-group \
-  --group-name nexus-ai-sg \
-  --description "NexusAI EC2 Security Group" \
-  --vpc-id $VPC_ID \
-  --query GroupId --output text)
-
-# Allow HTTP, HTTPS from internet
-aws ec2 authorize-security-group-ingress \
-  --group-id $SG_ID \
-  --protocol tcp --port 80 --cidr 0.0.0.0/0
-
-aws ec2 authorize-security-group-ingress \
-  --group-id $SG_ID \
-  --protocol tcp --port 443 --cidr 0.0.0.0/0
-
-# Allow SSH from your IP only
-MY_IP=$(curl -s https://checkip.amazonaws.com)
-aws ec2 authorize-security-group-ingress \
-  --group-id $SG_ID \
-  --protocol tcp --port 22 --cidr ${MY_IP}/32
-
-echo "Security Group: $SG_ID"
-
-# Launch EC2 (Amazon Linux 2023, t3.medium)
-AMI_ID=$(aws ec2 describe-images \
-  --owners amazon \
-  --filters "Name=name,Values=al2023-ami-*-x86_64" \
-            "Name=state,Values=available" \
-  --query 'sort_by(Images, &CreationDate)[-1].ImageId' \
-  --output text)
-
-INSTANCE_ID=$(aws ec2 run-instances \
-  --image-id $AMI_ID \
-  --instance-type t3.medium \
-  --key-name nexus-ai-key \
-  --security-group-ids $SG_ID \
-  --iam-instance-profile Name=nexus-ai-ec2-profile \
-  --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":30,"VolumeType":"gp3","Encrypted":true}}]' \
-  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=nexus-ai-dev}]' \
-  --query Instances[0].InstanceId --output text)
-
-echo "Instance ID: $INSTANCE_ID"
-
-# Wait for it to be running
-aws ec2 wait instance-running --instance-ids $INSTANCE_ID
-
-# Get public IP
-EC2_IP=$(aws ec2 describe-instances \
-  --instance-ids $INSTANCE_ID \
-  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
-
-echo "EC2 Public IP: $EC2_IP"
+# Get the public IP (printed by terraform apply, or fetch again):
+cd infrastructure/terraform/environments/dev
+EC2_IP=$(terraform output -raw ec2_public_ip)
+echo "EC2 IP: $EC2_IP"
 ```
 
-### Step 3.2 — Install Docker on EC2
+### Step 3.2 � SSH In and Install Caddy
 
 ```bash
-# SSH into the instance
-ssh -i ~/.ssh/nexus-ai-key.pem ec2-user@$EC2_IP
+ssh -i ~/.ssh/NexusAI-dev-ec2-KeyPair.pem ec2-user@$EC2_IP
 
-# --- Run the following ON the EC2 instance ---
+# Verify Docker is ready (installed by user_data):
+docker --version
+docker compose version
 
-# Update and install Docker
-sudo dnf update -y
-sudo dnf install -y docker git
-sudo systemctl start docker
-sudo systemctl enable docker
-sudo usermod -aG docker $USER
-
-# Install Docker Compose plugin
-sudo mkdir -p /usr/local/lib/docker/cli-plugins
-sudo curl -SL https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64 \
-  -o /usr/local/lib/docker/cli-plugins/docker-compose
-sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-
-# Install Caddy (reverse proxy with auto HTTPS)
+# Install Caddy (reverse proxy with auto HTTPS) � the only
+# package not covered by user_data:
 sudo dnf install -y yum-utils
 sudo dnf config-manager --add-repo https://copr.fedorainfracloud.org/coprs/g/caddy/caddy/repo/epel-9/group_caddy-caddy-epel-9.repo
 sudo dnf install -y caddy
-
-# Log out and back in for docker group
-exit
 ```
-
 ### Step 3.3 — Deploy Application
 
 ```bash
 # SSH back in
-ssh -i ~/.ssh/nexus-ai-key.pem ec2-user@$EC2_IP
+ssh -i ~/.ssh/NexusAI-dev-ec2-KeyPair.pem ec2-user@$EC2_IP
 
 # Clone repo
 git clone https://github.com/<your-username>/nexus-ai.git
@@ -574,17 +414,17 @@ cd nexus-ai
 
 # Create .env (pull DB password from Secrets Manager)
 DB_PASS=$(aws secretsmanager get-secret-value \
-  --secret-id nexus-ai/db-password \
+  --secret-id NexusAI-dev-secrets-DBPassword \
   --query SecretString --output text)
 
 cat > .env << EOF
 AWS_REGION=us-east-1
 DATABASE_URL=postgresql+psycopg://nexus:${DB_PASS}@db:5432/nexus
-S3_BUCKET=nexus-ai-${ACCOUNT_ID}
+S3_BUCKET=nexusai-documents-${ACCOUNT_ID}
 SQS_QUEUE_URL=${SQS_URL}
 COGNITO_USER_POOL_ID=${USER_POOL_ID}
 COGNITO_CLIENT_ID=${CLIENT_ID}
-BEDROCK_CHAT_MODEL=anthropic.claude-3-haiku-20240307-v1:0
+BEDROCK_CHAT_MODEL=global.anthropic.claude-haiku-4-5-20251001-v1:0
 BEDROCK_EMBEDDING_MODEL=amazon.titan-embed-text-v2:0
 APP_ENV=production
 LOG_LEVEL=INFO
@@ -627,74 +467,19 @@ curl http://localhost:8000/health
 
 ## Phase 4 — GitHub Actions CI/CD
 
-### Step 4.1 — GitHub OIDC for AWS
+### Step 4.1 � GitHub OIDC + Role (Already Done)
+
+Both prerequisites are already in place � no manual steps needed:
+
+- **OIDC provider** was created in Phase 1 Step 1.1 (one per AWS account)
+- **`NexusAI-dev-iam-GitHubActionsRole`** was created by the `iam-role` Terraform
+  module, with a trust policy scoped to `repo:<your-username>/nexus-ai:*` and
+  `NexusAI-dev-iam-GitHubActionsPolicy` granting ECR push/pull
 
 ```bash
-# Create OIDC provider for GitHub Actions in your AWS account
-aws iam create-open-id-connect-provider \
-  --url https://token.actions.githubusercontent.com \
-  --client-id-list sts.amazonaws.com \
-  --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1
-
-# Create IAM role for GitHub Actions
-cat > /tmp/github-trust.json << EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": {
-      "Federated": "arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
-    },
-    "Action": "sts:AssumeRoleWithWebIdentity",
-    "Condition": {
-      "StringEquals": {
-        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
-      },
-      "StringLike": {
-        "token.actions.githubusercontent.com:sub": "repo:<your-username>/nexus-ai:*"
-      }
-    }
-  }]
-}
-EOF
-
-aws iam create-role \
-  --role-name nexus-ai-github-actions \
-  --assume-role-policy-document file:///tmp/github-trust.json
-
-# Attach permissions for ECR push + EC2 deploy
-cat > /tmp/github-policy.json << EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": ["ecr:GetAuthorizationToken"],
-      "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "ecr:BatchCheckLayerAvailability",
-        "ecr:PutImage",
-        "ecr:InitiateLayerUpload",
-        "ecr:UploadLayerPart",
-        "ecr:CompleteLayerUpload",
-        "ecr:BatchGetImage",
-        "ecr:GetDownloadUrlForLayer"
-      ],
-      "Resource": "arn:aws:ecr:${AWS_REGION}:${ACCOUNT_ID}:repository/nexus-*"
-    }
-  ]
-}
-EOF
-
-aws iam put-role-policy \
-  --role-name nexus-ai-github-actions \
-  --policy-name nexus-ai-github-policy \
-  --policy-document file:///tmp/github-policy.json
-
-echo "GitHub Actions Role ARN: arn:aws:iam::${ACCOUNT_ID}:role/nexus-ai-github-actions"
+# Just grab the ARN for the GitHub secret below:
+cd infrastructure/terraform/environments/dev
+terraform output -raw github_actions_role_arn
 ```
 
 ### Step 4.2 — GitHub Secrets (Set in GitHub UI)
@@ -703,11 +488,11 @@ Go to your repo → Settings → Secrets and Variables → Actions → New repos
 
 | Secret Name | Value |
 |---|---|
-| `AWS_ROLE_ARN` | `arn:aws:iam::<ACCOUNT_ID>:role/nexus-ai-github-actions` |
+| `AWS_ROLE_ARN` | `arn:aws:iam::<ACCOUNT_ID>:role/NexusAI-dev-iam-GitHubActionsRole` |
 | `AWS_REGION` | `us-east-1` |
 | `ECR_REGISTRY` | `<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com` |
 | `EC2_HOST` | Your EC2 public IP |
-| `EC2_SSH_KEY` | Contents of `nexus-ai-key.pem` |
+| `EC2_SSH_KEY` | Contents of `NexusAI-dev-ec2-KeyPair.pem` |
 
 ### Step 4.3 — GitHub Actions Workflows
 
@@ -803,26 +588,26 @@ jobs:
 
       - name: Build and push backend
         run: |
-          IMAGE=${{ secrets.ECR_REGISTRY }}/nexus-backend:${{ github.sha }}
+          IMAGE=${{ secrets.ECR_REGISTRY }}/nexusai-backend-api:${{ github.sha }}
           docker build -t $IMAGE ./backend
           docker push $IMAGE
 
       - name: Build and push frontend
         run: |
-          IMAGE=${{ secrets.ECR_REGISTRY }}/nexus-frontend:${{ github.sha }}
+          IMAGE=${{ secrets.ECR_REGISTRY }}/nexusai-frontend-web:${{ github.sha }}
           docker build -t $IMAGE ./frontend
           docker push $IMAGE
 
       - name: Build and push worker
         run: |
-          IMAGE=${{ secrets.ECR_REGISTRY }}/nexus-worker:${{ github.sha }}
+          IMAGE=${{ secrets.ECR_REGISTRY }}/nexusai-worker-sqs:${{ github.sha }}
           docker build -t $IMAGE ./workers
           docker push $IMAGE
 
       - name: Scan images with Trivy
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ${{ secrets.ECR_REGISTRY }}/nexus-backend:${{ github.sha }}
+          image-ref: ${{ secrets.ECR_REGISTRY }}/nexusai-backend-api:${{ github.sha }}
           format: table
           exit-code: 1
           severity: CRITICAL
@@ -863,33 +648,33 @@ jobs:
 CONTROL_ID=$(aws ec2 run-instances \
   --image-id $AMI_ID \
   --instance-type t3.medium \
-  --key-name nexus-ai-key \
+  --key-name NexusAI-dev-ec2-KeyPair \
   --security-group-ids $SG_ID \
-  --iam-instance-profile Name=nexus-ai-ec2-profile \
+  --iam-instance-profile Name=NexusAI-dev-iam-EC2InstanceProfile \
   --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":30,"VolumeType":"gp3","Encrypted":true}}]' \
-  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=k3s-control}]' \
+  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=NexusAI-dev-ec2-K3sControl}]' \
   --query Instances[0].InstanceId --output text)
 
 # Launch worker node 1
 WORKER1_ID=$(aws ec2 run-instances \
   --image-id $AMI_ID \
   --instance-type t3.medium \
-  --key-name nexus-ai-key \
+  --key-name NexusAI-dev-ec2-KeyPair \
   --security-group-ids $SG_ID \
-  --iam-instance-profile Name=nexus-ai-ec2-profile \
+  --iam-instance-profile Name=NexusAI-dev-iam-EC2InstanceProfile \
   --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":20,"VolumeType":"gp3","Encrypted":true}}]' \
-  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=k3s-worker-1}]' \
+  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=NexusAI-dev-ec2-K3sWorker1}]' \
   --query Instances[0].InstanceId --output text)
 
 # Launch worker node 2
 WORKER2_ID=$(aws ec2 run-instances \
   --image-id $AMI_ID \
   --instance-type t3.medium \
-  --key-name nexus-ai-key \
+  --key-name NexusAI-dev-ec2-KeyPair \
   --security-group-ids $SG_ID \
-  --iam-instance-profile Name=nexus-ai-ec2-profile \
+  --iam-instance-profile Name=NexusAI-dev-iam-EC2InstanceProfile \
   --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":20,"VolumeType":"gp3","Encrypted":true}}]' \
-  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=k3s-worker-2}]' \
+  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=NexusAI-dev-ec2-K3sWorker2}]' \
   --query Instances[0].InstanceId --output text)
 
 # Wait for all to be running
@@ -929,7 +714,7 @@ aws ec2 authorize-security-group-ingress \
 
 ```bash
 # SSH into control plane
-ssh -i ~/.ssh/nexus-ai-key.pem ec2-user@$CONTROL_IP
+ssh -i ~/.ssh/NexusAI-dev-ec2-KeyPair.pem ec2-user@$CONTROL_IP
 
 # Install k3s server (control plane)
 # --tls-san adds the public IP to the TLS cert so kubectl works remotely
@@ -959,7 +744,7 @@ exit
 # Replace <CONTROL_PRIVATE_IP> with the private IP of the control node
 
 # SSH into Worker 1
-ssh -i ~/.ssh/nexus-ai-key.pem ec2-user@$WORKER1_IP
+ssh -i ~/.ssh/NexusAI-dev-ec2-KeyPair.pem ec2-user@$WORKER1_IP
 
 curl -sfL https://get.k3s.io | \
   K3S_URL=https://<CONTROL_PRIVATE_IP>:6443 \
@@ -968,7 +753,7 @@ curl -sfL https://get.k3s.io | \
 exit
 
 # SSH into Worker 2
-ssh -i ~/.ssh/nexus-ai-key.pem ec2-user@$WORKER2_IP
+ssh -i ~/.ssh/NexusAI-dev-ec2-KeyPair.pem ec2-user@$WORKER2_IP
 
 curl -sfL https://get.k3s.io | \
   K3S_URL=https://<CONTROL_PRIVATE_IP>:6443 \
@@ -981,7 +766,7 @@ exit
 
 ```bash
 # Copy kubeconfig from control plane
-scp -i ~/.ssh/nexus-ai-key.pem \
+scp -i ~/.ssh/NexusAI-dev-ec2-KeyPair.pem \
   ec2-user@$CONTROL_IP:/etc/rancher/k3s/k3s.yaml \
   ~/.kube/nexus-ai-config
 
@@ -1019,15 +804,15 @@ kubectl -n ingress-nginx get pods
 ### Step 5.6 — Create Namespace and Secrets
 
 ```bash
-kubectl create namespace nexus-ai
+kubectl create namespace nexusai
 
 # Pull DB password from Secrets Manager and create K8s secret
 DB_PASS=$(aws secretsmanager get-secret-value \
-  --secret-id nexus-ai/db-password \
+  --secret-id NexusAI-dev-secrets-DBPassword \
   --query SecretString --output text)
 
-kubectl create secret generic nexus-secrets \
-  --namespace nexus-ai \
+kubectl create secret generic nexusai-secret-credentials \
+  --namespace nexusai \
   --from-literal=db-password=$DB_PASS \
   --from-literal=aws-region=us-east-1 \
   --from-literal=s3-bucket=$BUCKET_NAME \
@@ -1037,7 +822,7 @@ kubectl create secret generic nexus-secrets \
 # ECR image pull secret
 aws ecr get-login-password --region us-east-1 | \
 kubectl create secret docker-registry ecr-credentials \
-  --namespace nexus-ai \
+  --namespace nexusai \
   --docker-server=$ECR_REGISTRY \
   --docker-username=AWS \
   --docker-password=$(aws ecr get-login-password --region us-east-1)
@@ -1047,8 +832,8 @@ kubectl create secret docker-registry ecr-credentials \
 
 ```bash
 # Install the NexusAI Helm chart
-helm upgrade --install nexus-ai ./infrastructure/kubernetes/helm/nexus-ai \
-  --namespace nexus-ai \
+helm upgrade --install nexusai-platform ./infrastructure/kubernetes/helm/nexus-ai \
+  --namespace nexusai \
   --set image.registry=$ECR_REGISTRY \
   --set image.tag=$IMAGE_TAG \
   --set ingress.host=yourdomain.com \
@@ -1056,15 +841,15 @@ helm upgrade --install nexus-ai ./infrastructure/kubernetes/helm/nexus-ai \
   --set replicaCount.frontend=2
 
 # Watch rollout
-kubectl -n nexus-ai rollout status deployment/nexus-backend
-kubectl -n nexus-ai rollout status deployment/nexus-frontend
+kubectl -n nexusai rollout status deployment/nexusai-backend-api
+kubectl -n nexusai rollout status deployment/nexusai-frontend-web
 
 # Check all pods
-kubectl -n nexus-ai get pods
-kubectl -n nexus-ai get ingress
+kubectl -n nexusai get pods
+kubectl -n nexusai get ingress
 
 # Run DB migrations via kubectl exec
-kubectl -n nexus-ai exec -it deployment/nexus-backend -- \
+kubectl -n nexusai exec -it deployment/nexusai-backend-api -- \
   alembic upgrade head
 ```
 
@@ -1075,13 +860,13 @@ kubectl -n nexus-ai exec -it deployment/nexus-backend -- \
 kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
 
 # Create HPA for backend
-kubectl autoscale deployment nexus-backend \
-  --namespace nexus-ai \
+kubectl autoscale deployment nexusai-backend-api \
+  --namespace nexusai \
   --cpu-percent=70 \
   --min=2 \
   --max=5
 
-kubectl -n nexus-ai get hpa
+kubectl -n nexusai get hpa
 ```
 
 ### Step 5.9 — Install Argo CD (GitOps)
@@ -1110,7 +895,7 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: nexus-ai
+  name: nexusai-platform
   namespace: argocd
 spec:
   project: default
@@ -1120,7 +905,7 @@ spec:
     path: infrastructure/kubernetes/helm/nexus-ai
   destination:
     server: https://kubernetes.default.svc
-    namespace: nexus-ai
+    namespace: nexusai
   syncPolicy:
     automated:
       prune: true
@@ -1192,87 +977,49 @@ git push origin main
 
 ```bash
 # Drain worker nodes gracefully
-kubectl drain k3s-worker-1 --ignore-daemonsets --delete-emptydir-data
-kubectl drain k3s-worker-2 --ignore-daemonsets --delete-emptydir-data
+# Use actual node names from `kubectl get nodes` (EC2 private DNS hostnames)
+kubectl drain <worker-node-1-name> --ignore-daemonsets --delete-emptydir-data
+kubectl drain <worker-node-2-name> --ignore-daemonsets --delete-emptydir-data
 
 # Delete namespace (removes all app resources)
-kubectl delete namespace nexus-ai
+kubectl delete namespace nexusai
 kubectl delete namespace argocd
 kubectl delete namespace monitoring
 kubectl delete namespace ingress-nginx
 ```
 
-### Step 7.3 — Terminate EC2 Instances
+### Step 7.3 — Terraform Destroy (Everything It Created)
 
 ```bash
-# Terminate all k3s nodes + dev EC2
-aws ec2 terminate-instances \
-  --instance-ids $CONTROL_ID $WORKER1_ID $WORKER2_ID $INSTANCE_ID
+cd infrastructure/terraform/environments/dev
 
-aws ec2 wait instance-terminated \
-  --instance-ids $CONTROL_ID $WORKER1_ID $WORKER2_ID $INSTANCE_ID
-
-echo "All EC2 instances terminated"
+terraform destroy
 ```
 
-### Step 7.4 — Delete Remaining AWS Resources
+One command deletes all ~30 Terraform-managed resources in the correct order:
+VPC, security groups, EC2, IAM, Cognito, SQS, ECR, Secrets, Budget, SNS, alarm,
+Step Functions, and the S3 documents bucket (force_destroy empties it first).
+
+### Step 7.4 — Delete What Terraform Did NOT Create
 
 ```bash
-# Delete ECR images
-for repo in nexus-backend nexus-frontend nexus-worker nexus-mcp; do
-  aws ecr delete-repository \
-    --repository-name $repo \
-    --force \
-    --region $AWS_REGION
-done
+# 1. k3s EC2 instances (launched manually in Phase 5)
+aws ec2 terminate-instances \
+  --instance-ids $CONTROL_ID $WORKER1_ID $WORKER2_ID
+aws ec2 wait instance-terminated \
+  --instance-ids $CONTROL_ID $WORKER1_ID $WORKER2_ID
 
-# Empty and delete S3 bucket
-aws s3 rm s3://$BUCKET_NAME --recursive
-aws s3api delete-bucket --bucket $BUCKET_NAME --region $AWS_REGION
+# 2. EC2 key pair (created manually in Phase 1)
+aws ec2 delete-key-pair --key-name NexusAI-dev-ec2-KeyPair
+rm ~/.ssh/NexusAI-dev-ec2-KeyPair.pem
 
-# Delete SQS queue
-aws sqs delete-queue --queue-url $SQS_URL
+# 3. Terraform state bucket (created manually in Phase 1)
+aws s3 rm s3://nexusai-tfstate --recursive
+aws s3api delete-bucket --bucket nexusai-tfstate
 
-# Delete Secrets Manager secrets
-aws secretsmanager delete-secret \
-  --secret-id nexus-ai/db-password \
-  --force-delete-without-recovery
-
-# Delete Cognito
-aws cognito-idp delete-user-pool-client \
-  --user-pool-id $USER_POOL_ID \
-  --client-id $CLIENT_ID
-aws cognito-idp delete-user-pool-domain \
-  --user-pool-id $USER_POOL_ID \
-  --domain "nexus-ai-${ACCOUNT_ID}"
-aws cognito-idp delete-user-pool --user-pool-id $USER_POOL_ID
-
-# Delete IAM resources
-aws iam remove-role-from-instance-profile \
-  --instance-profile-name nexus-ai-ec2-profile \
-  --role-name nexus-ai-ec2-role
-aws iam delete-instance-profile \
-  --instance-profile-name nexus-ai-ec2-profile
-aws iam delete-role-policy \
-  --role-name nexus-ai-ec2-role \
-  --policy-name nexus-ai-ec2-policy
-aws iam delete-role --role-name nexus-ai-ec2-role
-aws iam delete-role-policy \
-  --role-name nexus-ai-github-actions \
-  --policy-name nexus-ai-github-policy
-aws iam delete-role --role-name nexus-ai-github-actions
-
-# Delete Security Group
-aws ec2 delete-security-group --group-id $SG_ID
-
-# Delete Key Pair
-aws ec2 delete-key-pair --key-name nexus-ai-key
-rm ~/.ssh/nexus-ai-key.pem
-
-# Delete Budget
-aws budgets delete-budget \
-  --account-id $ACCOUNT_ID \
-  --budget-name nexus-ai-budget
+# 4. GitHub OIDC provider (created manually in Phase 1)
+aws iam delete-open-id-connect-provider \
+  --open-id-connect-provider-arn "arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
 
 echo "All AWS resources deleted"
 ```
@@ -1282,13 +1029,13 @@ echo "All AWS resources deleted"
 ```bash
 # Check for any running EC2 instances
 aws ec2 describe-instances \
-  --filters "Name=tag:Name,Values=nexus-ai*,k3s-*" \
+  --filters "Name=tag:Name,Values=NexusAI-*-ec2-*" \
             "Name=instance-state-name,Values=running,pending,stopped" \
   --query 'Reservations[].Instances[].{ID:InstanceId,State:State.Name,Name:Tags[?Key==`Name`].Value|[0]}' \
   --output table
 
 # Check S3 buckets
-aws s3 ls | grep nexus-ai
+aws s3 ls | grep nexusai
 
 # Check ECR repos
 aws ecr describe-repositories --query 'repositories[?contains(repositoryName,`nexus`)]'
@@ -1303,23 +1050,23 @@ echo "Cleanup verification complete"
 ### Useful Commands
 
 ```bash
-# Check all pods in nexus-ai namespace
-kubectl -n nexus-ai get pods -o wide
+# Check all pods in nexusai namespace
+kubectl -n nexusai get pods -o wide
 
 # Stream backend logs
-kubectl -n nexus-ai logs -f deployment/nexus-backend
+kubectl -n nexusai logs -f deployment/nexusai-backend-api
 
 # Exec into backend container
-kubectl -n nexus-ai exec -it deployment/nexus-backend -- bash
+kubectl -n nexusai exec -it deployment/nexusai-backend-api -- bash
 
 # Check resource usage
-kubectl -n nexus-ai top pods
+kubectl -n nexusai top pods
 
 # Restart a deployment
-kubectl -n nexus-ai rollout restart deployment/nexus-backend
+kubectl -n nexusai rollout restart deployment/nexusai-backend-api
 
 # Check events (for debugging)
-kubectl -n nexus-ai get events --sort-by=.lastTimestamp
+kubectl -n nexusai get events --sort-by=.lastTimestamp
 
 # Docker Compose (EC2 phase)
 docker compose logs -f backend

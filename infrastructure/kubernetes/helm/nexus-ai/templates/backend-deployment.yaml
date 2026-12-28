@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
         - name: backend-api
-          image: {{ .Values.image.registry }}/NexusAI-ECR-BackendAPI:{{ .Values.image.tag }}
+          image: {{ .Values.image.registry }}/nexusai-backend-api:{{ .Values.image.tag }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - containerPort: 8000
@@ -83,7 +83,7 @@ spec:
     spec:
       containers:
         - name: frontend-web
-          image: {{ .Values.image.registry }}/NexusAI-ECR-Frontend:{{ .Values.image.tag }}
+          image: {{ .Values.image.registry }}/nexusai-frontend-web:{{ .Values.image.tag }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - containerPort: 3000
@@ -136,7 +136,7 @@ spec:
     spec:
       containers:
         - name: worker-sqs
-          image: {{ .Values.image.registry }}/NexusAI-ECR-Worker:{{ .Values.image.tag }}
+          image: {{ .Values.image.registry }}/nexusai-worker-sqs:{{ .Values.image.tag }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           envFrom:
             - configMapRef:
@@ -172,7 +172,7 @@ spec:
     spec:
       containers:
         - name: mcp-server
-          image: {{ .Values.image.registry }}/NexusAI-ECR-MCPServer:{{ .Values.image.tag }}
+          image: {{ .Values.image.registry }}/nexusai-mcp-server:{{ .Values.image.tag }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - containerPort: 8001
