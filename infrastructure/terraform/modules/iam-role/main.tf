@@ -1,5 +1,6 @@
 resource "aws_iam_role" "ec2_role" {
-  name = "NexusAI-IAM-EC2Role-${var.environment}"
+  name = "NexusAI-${var.environment}-iam-EC2Role"
+  tags = { Application = "NexusAI" }
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -11,15 +12,20 @@ resource "aws_iam_role" "ec2_role" {
 }
 
 resource "aws_iam_role_policy" "ec2_policy" {
-  name = "NexusAI-IAM-EC2Policy-${var.environment}"
+  name = "NexusAI-${var.environment}-iam-EC2Policy"
   role = aws_iam_role.ec2_role.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-        Resource = "arn:aws:bedrock:${var.aws_region}::foundation-model/*"
+        Effect = "Allow"
+        Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+        Resource = [
+          "arn:aws:bedrock:${var.aws_region}::foundation-model/*",
+          "arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0",
+          "arn:aws:bedrock:::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"
+        ]
       },
       {
         Effect   = "Allow"
@@ -29,12 +35,12 @@ resource "aws_iam_role_policy" "ec2_policy" {
       {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:NexusAI/*"
+        Resource = "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:NexusAI-*"
       },
       {
         Effect   = "Allow"
         Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:SendMessage", "sqs:GetQueueAttributes"]
-        Resource = "arn:aws:sqs:${var.aws_region}:${var.account_id}:NexusAI-SQS-IngestionJobsQueue"
+        Resource = var.sqs_queue_arn
       },
       {
         Effect   = "Allow"
@@ -51,13 +57,15 @@ resource "aws_iam_role_policy" "ec2_policy" {
 }
 
 resource "aws_iam_instance_profile" "profile" {
-  name = "NexusAI-IAM-EC2InstanceProfile-${var.environment}"
+  name = "NexusAI-${var.environment}-iam-EC2InstanceProfile"
+  tags = { Application = "NexusAI" }
   role = aws_iam_role.ec2_role.name
 }
 
 # GitHub Actions OIDC role
 resource "aws_iam_role" "github_actions" {
-  name = "NexusAI-IAM-GitHubActionsRole-${var.environment}"
+  name = "NexusAI-${var.environment}-iam-GitHubActionsRole"
+  tags = { Application = "NexusAI" }
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -75,7 +83,7 @@ resource "aws_iam_role" "github_actions" {
 }
 
 resource "aws_iam_role_policy" "github_policy" {
-  name = "NexusAI-IAM-GitHubActionsPolicy-${var.environment}"
+  name = "NexusAI-${var.environment}-iam-GitHubActionsPolicy"
   role = aws_iam_role.github_actions.id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -88,19 +96,12 @@ resource "aws_iam_role_policy" "github_policy" {
       {
         Effect = "Allow"
         Action = ["ecr:BatchCheckLayerAvailability", "ecr:PutImage",
-                  "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
-                  "ecr:CompleteLayerUpload", "ecr:BatchGetImage",
-                  "ecr:GetDownloadUrlForLayer"]
-        Resource = "arn:aws:ecr:${var.aws_region}:${var.account_id}:repository/NexusAI-ECR-*"
+          "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload", "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"]
+        Resource = "arn:aws:ecr:${var.aws_region}:${var.account_id}:repository/nexusai-*"
       }
     ]
   })
 }
 
-output "instance_profile_name" {
-  value = aws_iam_instance_profile.profile.name
-}
-
-output "github_actions_role_arn" {
-  value = aws_iam_role.github_actions.arn
-}

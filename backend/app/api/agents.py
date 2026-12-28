@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.db.engine import get_db
 from app.auth.cognito import CurrentUser, get_current_user
+from app.auth.users import get_or_create_user
 from app.models.models import WorkflowRun, WorkflowStatus
 from app.schemas.schemas import WorkflowStartRequest, WorkflowOut
 from app.agents.graph import run_workflow
@@ -19,9 +20,10 @@ async def start_workflow(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> WorkflowRun:
+    user = await get_or_create_user(db, current_user)
     run = WorkflowRun(
         project_id=body.project_id,
-        user_id=current_user.sub,
+        user_id=user.id,
         user_request=body.user_request,
         status=WorkflowStatus.pending,
     )

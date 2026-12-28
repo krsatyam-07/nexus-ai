@@ -1,12 +1,14 @@
 import axios from "axios";
+import { fetchAuthSession } from "aws-amplify/auth";
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "http://localhost:8000",
 });
 
-// Attach Cognito JWT token from localStorage
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem("nexus_token");
+// Attach the signed-in Cognito access token to API requests.
+api.interceptors.request.use(async (config) => {
+  const { tokens } = await fetchAuthSession();
+  const token = tokens?.accessToken?.toString();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });

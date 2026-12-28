@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     aws_region: str = "us-east-1"
 
     # Bedrock
-    bedrock_chat_model: str = "anthropic.claude-3-haiku-20240307-v1:0"
+    bedrock_chat_model: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
     bedrock_embedding_model: str = "amazon.titan-embed-text-v2:0"
 
     # Database

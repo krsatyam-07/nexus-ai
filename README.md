@@ -62,7 +62,7 @@ nexus-ai/
 |---|---|
 | Backend | Python 3.12, FastAPI, LangGraph, LangChain |
 | Frontend | React, TypeScript, Vite, Tailwind CSS, shadcn/ui |
-| AI | Amazon Bedrock (Claude 3 Haiku/Sonnet, Titan Embeddings) |
+| AI | Amazon Bedrock (Claude Haiku 4.5, Titan Embeddings V2) |
 | Database | PostgreSQL 16 + pgvector |
 | Auth | Amazon Cognito (OAuth 2.0 + PKCE) |
 | DevOps | Docker, GitHub Actions, Terraform, k3s, Helm, Argo CD |

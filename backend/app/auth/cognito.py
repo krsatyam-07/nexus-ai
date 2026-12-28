@@ -5,7 +5,6 @@ from functools import lru_cache
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwk, jwt
-from jose.utils import base64url_decode
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -25,28 +24,46 @@ def _get_jwks() -> dict:
 
 def _verify_token(token: str) -> dict:
     jwks = _get_jwks()
+    issuer = (
+        f"https://cognito-idp.{settings.cognito_region}.amazonaws.com"
+        f"/{settings.cognito_user_pool_id}"
+    )
     try:
         header = jwt.get_unverified_header(token)
     except JWTError as e:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed Cognito access token",
+        ) from e
 
     key_data = next((k for k in jwks["keys"] if k["kid"] == header["kid"]), None)
     if not key_data:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Key not found")
 
-    public_key = jwk.construct(key_data)
-    message, encoded_sig = token.rsplit(".", 1)
-    decoded_sig = base64url_decode(encoded_sig.encode())
-
-    if not public_key.verify(message.encode(), decoded_sig):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Signature invalid")
-
     try:
-        claims = jwt.get_unverified_claims(token)
+        public_key = jwk.construct(key_data, header.get("alg", "RS256"))
+        claims = jwt.decode(
+            token,
+            public_key,
+            algorithms=["RS256"],
+            issuer=issuer,
+            options={"verify_aud": False},
+        )
     except JWTError as e:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+        logger.info("Cognito token validation failed: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Cognito access token",
+        ) from e
+
+    if claims.get("token_use") != "access":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Cognito access token required",
+        )
 
     if claims.get("client_id") != settings.cognito_client_id:
+        logger.info("Cognito token client ID does not match configured app client")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid client")
 
     return claims

@@ -45,7 +45,7 @@ Each agent retrieves document evidence from pgvector and passes structured outpu
 | Language | Python 3.12 |
 | Backend | FastAPI |
 | Frontend | React + TypeScript + Vite |
-| Foundation Models | Amazon Bedrock — Claude 3 Haiku (dev) / Claude 3.5 Sonnet (prod) |
+| Foundation Models | Amazon Bedrock — Claude Haiku 4.5 |
 | Embeddings | Amazon Bedrock Titan Embeddings V2 |
 | Agent Orchestration | LangGraph |
 | RAG Framework | LangChain + Custom Python |
@@ -144,7 +144,7 @@ Each agent retrieves document evidence from pgvector and passes structured outpu
           + SQS Queue
                |
                v
-         nexus-worker
+         nexusai-worker-sqs
       (ingestion / eval jobs)
                |
                v
@@ -170,8 +170,7 @@ Each agent retrieves document evidence from pgvector and passes structured outpu
 | Reverse proxy (EC2) | Caddy | Zero-config auto HTTPS with Let's Encrypt |
 | Reverse proxy (K8s) | Nginx Ingress | Standard, Helm-installable K8s ingress |
 | MCP authorization | Server-side JWT context only | LLM never dictates which project_id to operate on |
-| Bedrock model (dev) | Claude 3 Haiku | Cheapest Claude model, fast iteration |
-| Bedrock model (demo) | Claude 3.5 Sonnet | Best quality for final showcase |
+| Bedrock model | Claude Haiku 4.5 | Current supported Haiku model for development |
 | CI/CD AWS auth | GitHub OIDC | No long-lived AWS keys stored in GitHub Secrets |
 | EC2 AWS auth | IAM Instance Profile | No credentials on disk |
 
@@ -309,6 +308,15 @@ nexus-ai/
 
 ---
 
+## Resource Naming Convention
+
+- **AWS resources:** `NexusAI-<env>-<service>-<name>` (e.g. `NexusAI-dev-ec2-AppServer`, `NexusAI-dev-iam-EC2Role`, `NexusAI-dev-sqs-IngestionJobs`, `NexusAI-dev-cognito-UserPool`, `NexusAI-dev-secrets-DBPassword`)
+- **Lowercase-required services** (S3, ECR, Cognito domain): `nexusai-<name>` (e.g. `nexusai-documents-<acct>`, `nexusai-backend-api`, `nexusai-tfstate`)
+- **Kubernetes objects:** `nexusai-<service>-<name>` (e.g. `nexusai-backend-api`, `nexusai-db-postgres`, `nexusai-secret-credentials`, `nexusai-ingress-nginx`, namespace `nexusai`)
+- **Terraform module labels:** `nexusai-module-<service>-<name>` (e.g. `nexusai-module-s3-documentstore`)
+
+---
+
 ## AWS Services Used
 
 | Service | Purpose | Cost (3–4 days) |
@@ -328,7 +336,7 @@ nexus-ai/
 | AWS Budgets | Cost alerts | Free |
 | **Total** | | **~$10–15** |
 
-> Use **Claude 3 Haiku** during development to minimize Bedrock cost. Switch to Claude 3.5 Sonnet only for the final demo.
+> Use **Claude Haiku 4.5** for development and demos.
 
 ---
 

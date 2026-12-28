@@ -1,4 +1,10 @@
-resource "aws_instance" "nexus" {
+# Wraps the official terraform-aws-modules EC2 instance module
+module "nexusai-module-ec2-appserver" {
+  source  = "terraform-aws-modules/ec2-instance/aws"
+  version = "~> 6.4"
+
+  name = "NexusAI-${var.environment}-ec2-AppServer"
+
   ami                    = var.ami_id
   instance_type          = var.instance_type
   key_name               = var.key_name
@@ -6,7 +12,11 @@ resource "aws_instance" "nexus" {
   vpc_security_group_ids = [var.security_group_id]
   iam_instance_profile   = var.instance_profile
 
-  root_block_device {
+  monitoring                  = true
+  associate_public_ip_address = true
+  create_eip                  = true
+
+  root_block_device = {
     volume_size           = 30
     volume_type           = "gp3"
     encrypted             = true
@@ -27,19 +37,8 @@ resource "aws_instance" "nexus" {
   EOT
 
   tags = {
-    Name        = "NexusAI-EC2-AppServer-${var.environment}"
     Environment = var.environment
+    Terraform   = "true"
+    Application = "NexusAI"
   }
-}
-
-output "instance_id" {
-  value = aws_instance.nexus.id
-}
-
-output "public_ip" {
-  value = aws_instance.nexus.public_ip
-}
-
-output "public_dns" {
-  value = aws_instance.nexus.public_dns
 }
